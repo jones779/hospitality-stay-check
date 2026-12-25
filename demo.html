@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hospitality Stay Check · Demo</title>
+<style>
+:root{color-scheme:light;--ink:#1d2b2b;--muted:#5e706c;--border:#dae4df;--accent:#176c61;--paper:#f7f8f4}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:var(--paper);color:var(--ink)}
+main{max-width:960px;margin:auto;padding:clamp(20px,5vw,54px)}h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1.04;margin:.5em 0 .22em;letter-spacing:-.04em}p{line-height:1.55}.eyebrow{font-size:.76rem;letter-spacing:.14em;font-weight:bold;color:var(--accent)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:28px}
+section{background:white;border:1px solid var(--border);border-radius:16px;padding:24px}h2{font-size:1.2rem;margin:0 0 12px}label{display:block;font-weight:600;font-size:.9rem;margin:12px 0 4px}input,select,button{font:inherit}input[type=date],input[type=number],select{width:100%;border:1px solid #bfcfca;border-radius:8px;padding:9px;background:white;color:var(--ink)}
+.check{display:flex;align-items:center;gap:8px;font-weight:500}.muted{color:var(--muted);font-size:.88rem}button{background:var(--accent);color:white;border:0;border-radius:9px;padding:12px 16px;font-weight:bold;margin-top:18px;width:100%;cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #dd8e40;outline-offset:2px}.badge{display:inline-block;border-radius:999px;background:#edf4e9;color:#31592d;font-size:.86rem;font-weight:bold;padding:8px 12px}article{padding:18px;background:#f3f7f5;border-radius:12px;margin-top:16px}.blocked{background:#fbeae6;color:#852b18}.review{background:#fff3d8;color:#755300}.rule{border-bottom:1px solid var(--border);padding:8px 0}.rule:last-child{border:0}ul{padding-left:1.1em}.small{font-size:.76rem;color:var(--muted);margin-top:24px}@media(max-width:680px){.grid{grid-template-columns:1fr}section{padding:19px}}
+</style></head><body><main>
+<div class="eyebrow">HOSPITALITY / OPEN SOURCE PROTOTYPE / V0.2</div><h1>Could this stay work?</h1><p>Check a fictional villa inquiry before a host reviews it. No live inventory, booking, or customer data.</p>
+<div class="grid"><section><h2>01 / Request</h2>
+<form id="inquiry"><label for="arrival">Check-in</label><input id="arrival" type="date" value="2027-02-07" required>
+<label for="departure">Check-out</label><input id="departure" type="date" value="2027-02-09" required>
+<label for="guests">Overnight guests</label><input id="guests" type="number" min="1" max="1000" value="12" required>
+<label class="check"><input type="checkbox" id="event" checked> Private event on check-in day</label>
+<label for="total">Total event guests</label><input id="total" type="number" min="1" max="1000" value="34" required>
+<label class="check"><input type="checkbox" id="caterer" checked> External caterer</label>
+<label for="music">Amplified music</label><select id="music"><option value="none">None</option><option value="600">End at 22:00</option><option value="780" selected>End at 01:00 next day</option></select>
+<label class="check"><input type="checkbox" id="stale"> Treat calendar as stale</label><button type="submit">Check request</button></form>
+</section><section><h2>02 / Fictional venue rules</h2>
+<div class="rule">Maximum 14 overnight guests, 40 event guests.</div><div class="rule">Minimum two nights.</div><div class="rule">Unavailable: Feb 5–7, 2027 (checkout day is free).</div><div class="rule">Outside guests and external catering allowed.</div><div class="rule">Amplified music ends at 22:00.</div>
+<article aria-live="polite"><h2>Preflight result</h2><span id="status" class="badge">Checking</span><ul id="reasons"></ul><p class="muted">A matching request still requires an authorized host to confirm real availability and terms. No booking is made.</p></article></section></div>
+<p class="small">Fictional snapshot dated 1 January 2027. Demonstration stays must be inside the sample coverage, before 1 March 2027. Runs in your browser with no network requests.</p>
+</main><script>
+/**
+ * A preflight only: never promises availability, reserves inventory, or sends messages.
+ * All dates are property-local civil dates, not UTC timestamps.
+ */
+const DAY = 86400000;
+function day(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const t = Date.parse(value + 'T00:00:00Z');
+  if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== value) return null;
+  return t / DAY;
+}
+function period(start, end) {
+  const a = day(start), b = day(end);
+  return a === null || b === null || b <= a ? null : [a, b];
+}
+const overlaps = (a, b) => a[0] < b[1] && b[0] < a[1];
+const integer = (v, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
+const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function checkStay(input) {
+  const blocked = [], review = [];
+  const block = code => { if (!blocked.includes(code)) blocked.push(code); };
+  const ask = code => { if (!review.includes(code)) review.push(code); };
+  const result = () => Object.freeze({
+    status: blocked.length ? 'blocked' : review.length ? 'review' : 'eligible_for_review',
+    blocked: Object.freeze(blocked), review: Object.freeze(review), bookingConfirmed: false
+  });
+  if (!obj(input) || !obj(input.inquiry) || !obj(input.property)) { ask('invalid_input'); return result(); }
+  const { inquiry: q, property: p, calendar: c, asOf } = input;
+  const stay = period(q.checkIn, q.checkOut), now = day(asOf);
+  if (!stay) ask('invalid_stay_dates');
+  if (now === null) ask('invalid_as_of');
+  if (stay && now !== null && stay[0] < now) block('stay_in_past');
+  if (!integer(q.overnightGuests, 1)) ask('invalid_guest_count');
+  if (!integer(p.maxOvernightGuests, 1)) ask('overnight_capacity_unknown');
+  else if (integer(q.overnightGuests, 1) && q.overnightGuests > p.maxOvernightGuests) block('overnight_capacity_exceeded');
+  if (!integer(p.minNights, 1)) ask('minimum_stay_unknown');
+  else if (stay && stay[1] - stay[0] < p.minNights) block('minimum_stay_not_met');
+
+  // A calendar is a snapshot. An empty list is only meaningful with explicit coverage and a recent check.
+  const coverage = obj(c) && period(c.coverageStart, c.coverageEnd);
+  const checked = obj(c) ? day(c.checkedOn) : null;
+  const recent = now !== null && checked !== null && checked <= now &&
+    integer(p.maxCalendarAgeDays, 0, 30) && now - checked <= p.maxCalendarAgeDays;
+  if (!coverage || !stay || stay[0] < coverage[0] || stay[1] > coverage[1]) ask('calendar_coverage_unknown');
+  if (!recent) ask('calendar_freshness_unknown');
+  if (!Array.isArray(c?.busy)) ask('calendar_blocks_unknown');
+  else for (const entry of c.busy) {
+    const b = obj(entry) && period(entry.start, entry.end);
+    if (!b) { ask('invalid_calendar_block'); continue; }
+    if (stay && overlaps(stay, b)) {
+      if (recent && coverage && stay[0] >= coverage[0] && stay[1] <= coverage[1]) block('calendar_conflict');
+      else ask('possible_calendar_conflict');
+    }
+  }
+
+  if (q.event === null) return result(); // explicitly no event
+  if (!obj(q.event)) { ask('event_intent_unknown'); return result(); }
+  const e = q.event, rules = p.eventRules;
+  if (!obj(rules)) { ask('event_rules_unknown'); return result(); }
+  if (rules.allowed === false) block('events_not_allowed');
+  else if (rules.allowed !== true) ask('event_permission_unknown');
+  const eventDate = day(e.date);
+  if (eventDate === null) ask('event_date_unknown');
+  else if (stay && (eventDate < stay[0] || eventDate >= stay[1])) block('event_outside_stay');
+  if (!integer(e.totalGuests, 1)) ask('event_guest_count_unknown');
+  else {
+    if (integer(q.overnightGuests, 1) && e.totalGuests < q.overnightGuests) ask('inconsistent_guest_counts');
+    if (!integer(rules.maxEventGuests, 1)) ask('event_capacity_unknown');
+    else if (e.totalGuests > rules.maxEventGuests) block('event_capacity_exceeded');
+    if (integer(q.overnightGuests, 1) && e.totalGuests > q.overnightGuests) {
+      if (rules.outsideGuestsAllowed === false) block('outside_guests_not_allowed');
+      else if (rules.outsideGuestsAllowed !== true) ask('outside_guest_permission_unknown');
+    }
+  }
+  if (e.externalCaterer === true) {
+    if (rules.externalCatererAllowed === false) block('external_caterer_not_allowed');
+    else if (rules.externalCatererAllowed !== true) ask('caterer_permission_unknown');
+  } else if (e.externalCaterer !== false) ask('caterer_requirement_unknown');
+  if (e.amplifiedMusic === true) {
+    if (rules.amplifiedMusicAllowed === false) block('amplified_music_not_allowed');
+    else if (rules.amplifiedMusicAllowed !== true) ask('music_permission_unknown');
+    // Minutes since noon on the event date; 22:00 = 600, next day 01:00 = 780.
+    if (!integer(e.musicEndMinutes, 0, 1439) || !integer(rules.musicCutoffMinutes, 0, 1439)) ask('music_cutoff_unknown');
+    else if (e.musicEndMinutes > rules.musicCutoffMinutes) block('music_cutoff_exceeded');
+  } else if (e.amplifiedMusic !== false) ask('music_requirement_unknown');
+  return result();
+}
+
+const get=id=>document.getElementById(id);
+const explanation={
+ invalid_stay_dates:'Choose a valid arrival and departure.',stay_in_past:'The arrival is before the snapshot.',
+ calendar_conflict:'The requested nights overlap a blocked period.',possible_calendar_conflict:'A possible conflict needs calendar confirmation.',
+ calendar_coverage_unknown:'The calendar does not cover all requested nights.',calendar_freshness_unknown:'The calendar needs an updated snapshot.',
+ overnight_capacity_exceeded:'Too many overnight guests.',event_capacity_exceeded:'Too many event guests.',
+ minimum_stay_not_met:'The request does not meet the two-night minimum.',music_cutoff_exceeded:'Requested music ends after 22:00.',
+ inconsistent_guest_counts:'The event total is smaller than the overnight guest count.'};
+function show(){
+ const music=get('music').value;
+ const result=checkStay({asOf:'2027-01-01',property:{maxOvernightGuests:14,minNights:2,maxCalendarAgeDays:1,
+ eventRules:{allowed:true,maxEventGuests:40,outsideGuestsAllowed:true,externalCatererAllowed:true,amplifiedMusicAllowed:true,musicCutoffMinutes:600}},
+ calendar:{checkedOn:get('stale').checked?'2026-12-28':'2027-01-01',coverageStart:'2027-01-01',coverageEnd:'2027-03-01',busy:[{start:'2027-02-05',end:'2027-02-07'}]},
+ inquiry:{checkIn:get('arrival').value,checkOut:get('departure').value,overnightGuests:Number(get('guests').value),
+ event:get('event').checked?{date:get('arrival').value,totalGuests:Number(get('total').value),externalCaterer:get('caterer').checked,
+ amplifiedMusic:music!=='none',musicEndMinutes:Number(music)}:null}});
+ const s=get('status');s.textContent={blocked:'Blocked',review:'Needs more information',eligible_for_review:'Eligible for host review'}[result.status];
+ s.className='badge '+(result.status==='eligible_for_review'?'':result.status);
+ const list=get('reasons');list.replaceChildren();
+ const reasons=[...result.blocked,...result.review];if(!reasons.length)reasons.push('No mismatch in this sample.');
+ for(const code of reasons){const li=document.createElement('li');li.textContent=explanation[code]||code.replaceAll('_',' ');list.append(li)}
+}
+get('inquiry').addEventListener('submit',e=>{e.preventDefault();show()});get('event').addEventListener('change',()=>{for(const id of ['total','caterer','music'])get(id).disabled=!get('event').checked;show()});show();
+</script></body></html>
